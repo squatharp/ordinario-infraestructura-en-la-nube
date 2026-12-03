@@ -1,0 +1,57 @@
+name: Despliegue automático a AWS
+
+# Se ejecuta cada vez que se hace push a la rama main
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  AWS_REGION: us-east-2        
+  ECR_REPOSITORY: back-api
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # descarga el código del repositorio
+      - name: Checkout del código
+        uses: actions/checkout@v4
+
+      # autentica con AWS usando los secretos
+      - name: Configurar credenciales de AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # inicia sesión en Amazon ECR
+      - name: Login en Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      #construye la imagen y la sube a ECR 
+      - name: Construir y subir imagen a ECR
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t $REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
+          docker push $REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+
+      # entra a la EC2 por SSH y actualiza el contenedor
+      - name: Desplegar en EC2
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ec2-user
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            IMAGE=${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+            aws ecr get-login-password --region ${{ env.AWS_REGION }} | docker login --username AWS --password-stdin ${{ steps.login-ecr.outputs.registry }}
+            docker pull $IMAGE
+            docker rm -f back-api || true
+            docker run -d --name back-api --restart always -p 80:3000 $IMAGE
+            docker image prune -af
